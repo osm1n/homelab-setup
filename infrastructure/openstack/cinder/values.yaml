@@ -129,6 +129,15 @@ cinder:
         mysql:
           default: 3306
     oslo_cache:
+      auth:
+        # Must be the SAME value across every OpenStack service. openstack-helm
+        # fills this with randAlphaNum 64 when unset, so each `helm template`
+        # produced a different key: the *-etc Secret was rewritten, the
+        # configmap-etc-hash annotation changed and the pods restarted, endlessly.
+        # With per-service random keys and memcache_security_strategy=ENCRYPT the
+        # services also could not read each other's cached tokens.
+        # Generate one with: openssl rand -hex 32
+        memcache_secret_key: <your-64-char-memcache-secret-key>
       hosts:
         default: openstack-memcached
       port:

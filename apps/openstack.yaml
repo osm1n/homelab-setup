@@ -166,10 +166,20 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: openstack
+  # A Job's pod template is immutable. Enabling pod.resources changes the
+  # template of the already-completed glance Jobs, so without this ArgoCD tries
+  # to patch them and the sync fails with "field is immutable".
+  ignoreDifferences:
+    - group: batch
+      kind: Job
+      jsonPointers:
+        - /spec/template
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
+    syncOptions:
+      - RespectIgnoreDifferences=true
 ---
 # Wave 8: Placement - OpenStack Placement Service (Resource tracking)
 apiVersion: argoproj.io/v1alpha1
