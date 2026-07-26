@@ -6,5 +6,7 @@ namespace: monitoring
 resources:
   - namespace.yaml
   - openstack-alerts.yaml
+  - platform-alerts.yaml
   - ceph-servicemonitors.yaml
+  - platform-servicemonitors.yaml
   - grafana-openstack-ceph-dashboard.yaml

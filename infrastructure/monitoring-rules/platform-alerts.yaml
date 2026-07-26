@@ -1,0 +1,108 @@
+# Alerts for failure modes where the pods stay up.
+#
+# The pre-existing rules all ask "is the pod running?". Every problem found on
+# 2026-07-25/26 had healthy, running pods:
+#
+#   - openstack-nova could not render manifests for 4 months  -> app reported Healthy
+#   - the root app-of-apps could not sync for days            -> app reported Healthy
+#   - Loki filled its PVC and stopped serving queries         -> pod reported Running
+#   - Loki discarded 29.2M log samples                        -> pod reported Running
+#
+# Nothing fired, because nothing was down. These rules watch the things that were
+# actually broken.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platform-health-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring-kube-prometheus-stack
+spec:
+  groups:
+    - name: argocd-health
+      rules:
+        - alert: ArgoCDAppNotSynced
+          # Catches the root app-of-apps failing to sync, which silently makes the
+          # git repo non-authoritative for everything under apps/.
+          expr: argocd_app_info{sync_status!="Synced"} > 0
+          for: 30m
+          labels:
+            severity: warning
+            service: argocd
+          annotations:
+            summary: "ArgoCD app {{ $labels.name }} is {{ $labels.sync_status }}"
+            description: "{{ $labels.name }} has been {{ $labels.sync_status }} for 30m. While an app is out of sync, changes committed to git are not reaching the cluster."
+
+        - alert: ArgoCDAppSyncStatusUnknown
+          # This is the exact signature of the Nova breakage: ArgoCD could not render
+          # manifests at all, reported sync status Unknown, and served cached output
+          # while continuing to report the app Healthy.
+          expr: argocd_app_info{sync_status="Unknown"} > 0
+          for: 15m
+          labels:
+            severity: critical
+            service: argocd
+          annotations:
+            summary: "ArgoCD cannot determine sync status for {{ $labels.name }}"
+            description: "{{ $labels.name }} has sync_status=Unknown for 15m, which usually means manifest generation is failing and ArgoCD is serving cached manifests. Check: kubectl -n argocd get application {{ $labels.name }} -o jsonpath='{.status.conditions}'"
+
+        - alert: ArgoCDAppDegraded
+          expr: argocd_app_info{health_status="Degraded"} > 0
+          for: 15m
+          labels:
+            severity: critical
+            service: argocd
+          annotations:
+            summary: "ArgoCD app {{ $labels.name }} is Degraded"
+            description: "{{ $labels.name }} has been Degraded for 15m."
+
+    - name: storage-capacity
+      rules:
+        - alert: PersistentVolumeFillingUp
+          # Loki's PVC reached 100% and it silently stopped serving queries. This
+          # fires with enough headroom to act.
+          expr: |
+            (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.85
+          for: 15m
+          labels:
+            severity: warning
+            service: storage
+          annotations:
+            summary: "PVC {{ $labels.persistentvolumeclaim }} is {{ $value | humanizePercentage }} full"
+            description: "PVC {{ $labels.persistentvolumeclaim }} in namespace {{ $labels.namespace }} is over 85% full. ceph-block supports online expansion: kubectl -n {{ $labels.namespace }} patch pvc {{ $labels.persistentvolumeclaim }} --type merge -p '{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"<bigger>\"}}}}'"
+
+        - alert: PersistentVolumeAlmostFull
+          expr: |
+            (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.95
+          for: 5m
+          labels:
+            severity: critical
+            service: storage
+          annotations:
+            summary: "PVC {{ $labels.persistentvolumeclaim }} is {{ $value | humanizePercentage }} full"
+            description: "PVC {{ $labels.persistentvolumeclaim }} in namespace {{ $labels.namespace }} is over 95% full and is about to fail writes."
+
+    - name: loki-ingestion
+      rules:
+        - alert: LokiDiscardingSamples
+          # Loki dropped 29.2M samples with reason="stream_limit" and nothing noticed.
+          # Any sustained discard rate means logs are being lost.
+          expr: sum by (reason) (rate(loki_discarded_samples_total[10m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+            service: loki
+          annotations:
+            summary: "Loki is discarding log samples (reason: {{ $labels.reason }})"
+            description: "Loki has been discarding samples for 15m with reason={{ $labels.reason }}. Logs are being lost. stream_limit means max_global_streams_per_user is exhausted; rate_limited means per_stream_rate_limit is."
+
+        - alert: LokiApproachingStreamLimit
+          # Warn before the ceiling rather than after.
+          expr: loki_ingester_memory_streams > 10000
+          for: 30m
+          labels:
+            severity: warning
+            service: loki
+          annotations:
+            summary: "Loki active streams at {{ $value }}"
+            description: "Active streams have been above 10000 for 30m against a max_global_streams_per_user of 12000. Reduce label cardinality before hitting the ceiling -- high-cardinality labels can be dropped with a labeldrop pipeline stage in promtail."
