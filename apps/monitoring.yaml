@@ -106,6 +106,14 @@ spec:
           # Raise cautiously -- ingester memory scales with active streams.
           limits_config:
             max_global_streams_per_user: 12000
+            # Loki defaults to NO retention (retention_period: 0s) and the
+            # compactor defaults to retention_enabled: false, so it keeps every
+            # log line forever and eventually fills its PVC -- at which point it
+            # stops serving queries entirely. Set both.
+            retention_period: 720h  # 30d
+          compactor:
+            retention_enabled: true
+            delete_request_store: filesystem
           schemaConfig:
             configs:
               - from: "2024-01-01"
@@ -174,10 +182,20 @@ spec:
           clients:
             - url: http://monitoring-loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push
           snippets:
+            # `filename` is typically the highest-cardinality label promtail
+            # attaches (log rotation multiplies files per container), and every
+            # distinct value is a separate Loki stream. Dropping it is usually the
+            # cheapest way to stay under max_global_streams_per_user.
+            pipelineStages:
+              - cri: {}
+              - labeldrop:
+                  - filename
             extraScrapeConfigs: |
               - job_name: openstack-pods
                 pipeline_stages:
                   - cri: {}
+                  - labeldrop:
+                      - filename
                 kubernetes_sd_configs:
                   - role: pod
                 relabel_configs:
