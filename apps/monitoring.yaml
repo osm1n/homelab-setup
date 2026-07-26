@@ -74,8 +74,11 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      # Replace=true removed: it makes the root app-of-apps sync fail on this
+      # Application with "metadata.resourceVersion: Invalid value: 0". CRDs are
+      # skipped here and installed out-of-band, so it is not needed, and ArgoCD
+      # documents that it must not be paired with ServerSideApply.
       - ServerSideApply=true
-      - Replace=true
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -99,6 +102,10 @@ spec:
           auth_enabled: false
           commonConfig:
             replication_factor: 1
+          # Default is 5000; hitting it 429s promtail and silently drops logs.
+          # Raise cautiously -- ingester memory scales with active streams.
+          limits_config:
+            max_global_streams_per_user: 12000
           schemaConfig:
             configs:
               - from: "2024-01-01"
@@ -116,6 +123,14 @@ spec:
               admin: admin
         singleBinary:
           replicas: 1
+          # Bound the ingester so a stream/cardinality blowup cannot take the
+          # whole node with it. Size to ~2x your observed peak working set.
+          resources:
+            requests:
+              memory: 1Gi
+              cpu: 100m
+            limits:
+              memory: 6Gi
         backend:
           replicas: 0
         read:
